@@ -31,22 +31,24 @@ def get_text(url):
     h = re.sub(r"<[^>]+>", " ", h)
     return re.sub(r"\s+", " ", html.unescape(h)).strip()
 
+JUNK = r"\s+(Rising Stars|Champion|TBA|Group|Series|Double Trouble|Seniors Showdown|Women's Week|International Pairs).*$"
+
+def clean(n):
+    return fix(re.sub(JUNK, "", n.strip()))
+
 def parse(text):
-    table, matches, raw = [], [], []
+    table, matches = [], []
     i = text.find("Table ")
     if i != -1:
         for m in re.finditer(r"(\d+) ([^\d]+?) (\d+) (\d+) (\d+) (-?\d+) ([\d.]+) (\d+)", text[i + 6:]):
-            raw.append(m[2].strip())
-            table.append(dict(pos=m[1], name=fix(m[2].strip()), played=m[3], diff=m[6], avg=m[7], pts=m[8]))
-    if raw:
-        names = "|".join(re.escape(n) for n in sorted(raw, key=len, reverse=True))
-        pat = rf"Match \d+ (\d+) ({names}) (\d+) ({names})"
-    else:
-        pat = r"Match \d+ (\d+) ([^\d]+?) (\d+) ([^\d]+?)(?= (?:Match|LIVE|Rising|\d)|$)"
-    for m in re.finditer(pat, text):
-        matches.append(dict(s1=int(m[1]), n1=fix(m[2].strip()), s2=int(m[3]), n2=fix(m[4].strip())))
+            table.append(dict(pos=m[1], name=clean(m[2]), played=m[3], diff=m[6], avg=m[7], pts=m[8]))
+    known = {r["name"] for r in table}
+    for m in re.finditer(r"Match \d+ (\d+) ([^\d]+?) (\d+) ([^\d]+?)(?= (?:Match|LIVE|\d)|$)", text):
+        n1, n2 = clean(m[2]), clean(m[4])
+        if known and (n1 not in known or n2 not in known):
+            continue
+        matches.append(dict(s1=int(m[1]), n1=n1, s2=int(m[3]), n2=n2))
     return table, matches
-
 def render_table(table):
     o = '<figure class="wp-block-table"><table><thead><tr><th>Poz.</th><th>Drużyna</th><th>Mecze</th><th>Bilans</th><th>Punkty</th></tr></thead><tbody>'
     for r in table:

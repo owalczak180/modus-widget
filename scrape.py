@@ -84,11 +84,12 @@ def parse_cards(raw):
 
 def get_stats(mid, r1, r2):
     text = to_text(get_raw(BASE + f"match-db-stats.php?match_id={mid}"))
-    m = re.search(r"([\d.]+)\s+Average\s+([\d.]+)", text)
+    num = r"(\d+(?:\s*\.\s*\d+)?)"
+    m = re.search(num + r"\s+Average\s+" + num, text)
     d = re.search(r"(\d{2} [A-Za-z]{3} \d{4})\s*/\s*\d{2}:\d{2}", text)
     if not m or not d:
         raise ValueError("brak średnich lub daty na stronie meczu")
-    a1, a2 = m[1], m[2]
+    a1, a2 = re.sub(r"\s+", "", m[1]), re.sub(r"\s+", "", m[2])
     i1, i2 = text.find(r1), text.find(r2)
     if 0 <= i2 < i1:
         a1, a2 = a2, a1

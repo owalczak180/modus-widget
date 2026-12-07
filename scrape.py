@@ -52,8 +52,10 @@ def parse(text):
 def render_table(table):
     o = '<figure class="wp-block-table"><table><thead><tr><th>Poz.</th><th>Drużyna</th><th>Mecze</th><th>Bilans</th><th>Punkty</th></tr></thead><tbody>'
     for r in table:
-        o += (f'<tr><td>{r["pos"]}</td><td>{flag(r["name"])}&nbsp;{html.escape(r["name"])}</td>'
-              f'<td>{r["played"]}</td><td>{r["diff"]}</td><td>{r["pts"]}</td></tr>')
+        diff = f"+{r['diff']}" if int(r["diff"]) > 0 else r["diff"]
+        avg = r["avg"].replace(".", ",")
+        o += (f'<tr><td>{r["pos"]}</td><td>{flag(r["name"])}{html.escape(r["name"])} ({avg})</td>'
+              f'<td>{r["played"]}</td><td>{diff}</td><td>{r["pts"]}</td></tr>')
     return o + "</tbody></table></figure>"
 
 def render_matches(matches, table):

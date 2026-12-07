@@ -1,7 +1,8 @@
 import re, html, pathlib, requests
+import datetime, zoneinfo
 
 PAGES = {"main": "https://modussuperseries.com/results.php"}   # klucz -> adres
-
+DAYS = {"2026-12-07": "dzien1", "2026-12-08": "dzien2", "2026-12-09": "dzien3"}
 COUNTRIES = {
     "Mitchell Lawrie": "gb-sct", "Aidan O'Hara": "ie", "Arthur Allston": "gb-eng",
     "Lewis Cook": "gb-eng", "Zachary Meeks": "us", "Jenson Walker": "gb-eng",
@@ -71,9 +72,24 @@ def render_matches(matches, table):
     return o
 
 out = pathlib.Path("data"); out.mkdir(exist_ok=True)
-for key, url in PAGES.items():
+today = datetime.datetime.now(zoneinfo.ZoneInfo("Europe/Warsaw")).strftime("%Y-%m-%d")
+strip = lambda s: re.sub(r"\s*\([\d,]+\)", "", s)
+
+for key, (url, must_have) in PAGES.items():
     table, matches = parse(get_text(url))
     if not table and not matches:
         print(f"{key}: nic nie sparsowano, zostawiam stare dane"); continue
+    if must_have and {r["name"] for r in table} != must_have:
+        print(f"{key}: strona pokazuje inną grupę, zostawiam stare dane"); continue
+
     (out / f"{key}_tabela.html").write_text(render_table(table), encoding="utf-8")
-    (out / f"{key}_mecze.html").write_text(render_matches(matches, table), encoding="utf-8")
+
+    day = DAYS.get(today)
+    if day and matches:
+        new = render_matches(matches, table)
+        others = [strip(p.read_text(encoding="utf-8"))
+                  for p in out.glob("dzien*_mecze.html") if p.name != f"{day}_mecze.html"]
+        if strip(new) in others:
+            print(f"{day}: strona pokazuje jeszcze wyniki z poprzedniego dnia, pomijam")
+        else:
+            (out / f"{day}_mecze.html").write_text(new, encoding="utf-8")

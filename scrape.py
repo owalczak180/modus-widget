@@ -32,12 +32,18 @@ def get_text(url):
     return re.sub(r"\s+", " ", html.unescape(h)).strip()
 
 def parse(text):
-    table, matches = [], []
+    table, matches, raw = [], [], []
     i = text.find("Table ")
     if i != -1:
         for m in re.finditer(r"(\d+) ([^\d]+?) (\d+) (\d+) (\d+) (-?\d+) ([\d.]+) (\d+)", text[i + 6:]):
+            raw.append(m[2].strip())
             table.append(dict(pos=m[1], name=fix(m[2].strip()), played=m[3], diff=m[6], avg=m[7], pts=m[8]))
-    for m in re.finditer(r"Match \d+ (\d+) ([^\d]+?) (\d+) ([^\d]+?)(?= (?:Match|LIVE|\d)|$)", text):
+    if raw:
+        names = "|".join(re.escape(n) for n in sorted(raw, key=len, reverse=True))
+        pat = rf"Match \d+ (\d+) ({names}) (\d+) ({names})"
+    else:
+        pat = r"Match \d+ (\d+) ([^\d]+?) (\d+) ([^\d]+?)(?= (?:Match|LIVE|Rising|\d)|$)"
+    for m in re.finditer(pat, text):
         matches.append(dict(s1=int(m[1]), n1=fix(m[2].strip()), s2=int(m[3]), n2=fix(m[4].strip())))
     return table, matches
 

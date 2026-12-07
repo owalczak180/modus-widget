@@ -1,4 +1,4 @@
-import re, html, pathlib, requests, datetime, zoneinfo
+import re, html, json, time, pathlib, datetime, requests
 
 # adres strony + skład grupy (zabezpieczenie przed zapisaniem innej grupy)
 PAGES = {
@@ -7,8 +7,11 @@ PAGES = {
               "Lewis Cook", "Zachary Meeks", "Jenson Walker"}),
 }
 
-# data -> nazwa pliku z meczami tego dnia
+# data meczu -> nazwa pliku z meczami tego dnia
 DAYS = {"2026-12-07": "dzien1", "2026-12-08": "dzien2", "2026-12-09": "dzien3"}
+
+BASE = "https://modussuperseries.com/"
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; ModusWidget/1.0)"}
 
 COUNTRIES = {
     "Mitchell Lawrie": "gb-sct", "Aidan O'Hara": "ie", "Arthur Allston": "gb-eng",
@@ -43,27 +46,54 @@ def flag(name):
     return f'<img class="emoji" draggable="false" src="{src}" alt="" style="width:15px"> '
 
 
-def get_text(url):
-    r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; ModusWidget/1.0)"}, timeout=20)
+def get_raw(url):
+    r = requests.get(url, headers=HEADERS, timeout=20)
     r.raise_for_status()
-    h = re.sub(r"<(head|script|style)\b.*?</\1>", " ", r.text, flags=re.S | re.I)
+    return r.text
+
+
+def to_text(raw):
+    h = re.sub(r"<(head|script|style)\b.*?</\1>", " ", raw, flags=re.S | re.I)
     h = re.sub(r"<[^>]+>", " ", h)
     return re.sub(r"\s+", " ", html.unescape(h)).strip()
 
 
-def parse(text):
-    table, matches = [], []
+def parse_table(text):
+    table = []
     i = text.find("Table ")
     if i != -1:
         for m in re.finditer(r"(\d+) ([^\d]+?) (\d+) (\d+) (\d+) (-?\d+) ([\d.]+) (\d+)", text[i + 6:]):
             table.append(dict(pos=m[1], name=clean(m[2]), played=m[3], diff=m[6], avg=m[7], pts=m[8]))
-    known = {r["name"] for r in table}
-    for m in re.finditer(r"Match \d+ (\d+) ([^\d]+?) (\d+) ([^\d]+?)(?= (?:Match|LIVE|\d)|$)", text):
-        n1, n2 = clean(m[2]), clean(m[4])
-        if known and (n1 not in known or n2 not in known):
-            continue
-        matches.append(dict(s1=int(m[1]), n1=n1, s2=int(m[3]), n2=n2))
-    return table, matches
+    return table
+
+
+def parse_cards(raw):
+    cards = []
+    for block in re.findall(r"<article\b.*?</article>", raw, flags=re.S | re.I):
+        mid = re.search(r"match_id=(\d+)", block)
+        lab = re.search(r"Match\s+(\d+)", block)
+        sc = re.findall(r'class="score">\s*(\d+)\s*</span>\s*<span>\s*([^<]+?)\s*</span>', block)
+        if mid and lab and len(sc) == 2:
+            cards.append(dict(
+                id=mid[1], num=int(lab[1]),
+                s1=int(sc[0][0]), r1=html.unescape(sc[0][1]).strip(),
+                s2=int(sc[1][0]), r2=html.unescape(sc[1][1]).strip(),
+            ))
+    return cards
+
+
+def get_stats(mid, r1, r2):
+    text = to_text(get_raw(BASE + f"match-db-stats.php?match_id={mid}"))
+    m = re.search(r"([\d.]+)\s+Average\s+([\d.]+)", text)
+    d = re.search(r"(\d{2} [A-Za-z]{3} \d{4})\s*/\s*\d{2}:\d{2}", text)
+    if not m or not d:
+        raise ValueError("brak średnich lub daty na stronie meczu")
+    a1, a2 = m[1], m[2]
+    i1, i2 = text.find(r1), text.find(r2)
+    if 0 <= i2 < i1:
+        a1, a2 = a2, a1
+    date = datetime.datetime.strptime(d[1], "%d %b %Y").strftime("%Y-%m-%d")
+    return a1, a2, date
 
 
 def render_table(table):
@@ -76,43 +106,77 @@ def render_table(table):
     return o + "</tbody></table></figure>"
 
 
-def render_matches(matches, table):
-    avg = {r["name"]: r["avg"].replace(".", ",") for r in table}
+def fmt_avg(a):
+    try:
+        return f" ({float(a):.2f}".replace(".", ",") + ")" if float(a) > 0 else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def render_matches(cards):
     o = ""
-    for m in matches:
-        n1, n2 = html.escape(m["n1"]), html.escape(m["n2"])
-        if m["s1"] > m["s2"]:
-            n1 = f"<strong>{n1}</strong>"
-        elif m["s2"] > m["s1"]:
-            n2 = f"<strong>{n2}</strong>"
-        a1 = f" ({avg[m['n1']]})" if m["n1"] in avg else ""
-        a2 = f" ({avg[m['n2']]})" if m["n2"] in avg else ""
-        o += f'<p>{flag(m["n1"])}{n1}{a1} <strong>{m["s1"]}:{m["s2"]}</strong> {flag(m["n2"])}{n2}{a2}</p>\n'
+    for c in sorted(cards, key=lambda x: x["num"]):
+        n1, n2 = fix(c["r1"]), fix(c["r2"])
+        e1, e2 = html.escape(n1), html.escape(n2)
+        if c["s1"] > c["s2"]:
+            e1 = f"<strong>{e1}</strong>"
+        elif c["s2"] > c["s1"]:
+            e2 = f"<strong>{e2}</strong>"
+        o += (f'<p>{flag(n1)}{e1}{fmt_avg(c["a1"])} <strong>{c["s1"]}:{c["s2"]}</strong> '
+              f'{flag(n2)}{e2}{fmt_avg(c["a2"])}</p>\n')
     return o
 
 
 out = pathlib.Path("data")
 out.mkdir(exist_ok=True)
-today = datetime.datetime.now(zoneinfo.ZoneInfo("Europe/Warsaw")).strftime("%Y-%m-%d")
-strip = lambda s: re.sub(r"\s*\([\d,]+\)", "", s)
+cache_file = out / "avg_cache.json"
+cache = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
 
 for key, (url, must_have) in PAGES.items():
-    table, matches = parse(get_text(url))
-    if not table and not matches:
+    raw = get_raw(url)
+    table = parse_table(to_text(raw))
+    if not table:
         print(f"{key}: nic nie sparsowano, zostawiam stare dane")
         continue
-    if must_have and {r["name"] for r in table} != must_have:
+    names = {r["name"] for r in table}
+    if must_have and names != must_have:
         print(f"{key}: strona pokazuje inną grupę, zostawiam stare dane")
         continue
 
     (out / f"{key}_tabela.html").write_text(render_table(table), encoding="utf-8")
 
-    day = DAYS.get(today)
-    if day and matches:
-        new = render_matches(matches, table)
-        others = [strip(p.read_text(encoding="utf-8"))
-                  for p in out.glob("dzien*_mecze.html") if p.name != f"{day}_mecze.html"]
-        if strip(new) in others:
-            print(f"{day}: strona pokazuje jeszcze wyniki z poprzedniego dnia, pomijam")
+    cards = [c for c in parse_cards(raw) if fix(c["r1"]) in names and fix(c["r2"]) in names]
+    all_ok = True
+    for c in cards:
+        score = f"{c['s1']}:{c['s2']}"
+        e = cache.get(c["id"])
+        if not e or e.get("score") != score:
+            try:
+                a1, a2, date = get_stats(c["id"], c["r1"], c["r2"])
+                e = {"score": score, "a1": a1, "a2": a2, "date": date}
+                cache[c["id"]] = e
+                time.sleep(0.3)
+            except Exception as ex:
+                print(f"mecz {c['id']}: nie udało się pobrać statystyk ({ex})")
+                all_ok = False
+                continue
+        c.update(a1=e["a1"], a2=e["a2"], date=e["date"])
+
+    cache_file.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    if not cards:
+        print(f"{key}: brak meczów do zapisania")
+        continue
+    if not all_ok:
+        print(f"{key}: część meczów bez statystyk, nie nadpisuję plików dni")
+        continue
+
+    by_day = {}
+    for c in cards:
+        day = DAYS.get(c["date"])
+        if day:
+            by_day.setdefault(day, []).append(c)
         else:
-            (out / f"{day}_mecze.html").write_text(new, encoding="utf-8")
+            print(f"mecz {c['id']}: data {c['date']} nie ma przypisanego dnia w DAYS")
+    for day, items in by_day.items():
+        (out / f"{day}_mecze.html").write_text(render_matches(items), encoding="utf-8")

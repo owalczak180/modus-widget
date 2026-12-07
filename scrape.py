@@ -67,7 +67,7 @@ def parse(text):
 
 
 def render_table(table):
-    o = '<figure class="wp-block-table"><table><thead><tr><th>Poz.</th><th>Drużyna</th><th>Mecze</th><th>Bilans</th><th>Punkty</th></tr></thead><tbody>'
+    o = '<figure class="wp-block-table"><table><thead><tr><th>Poz.</th><th>Zawodnik</th><th>Mecze</th><th>Bilans</th><th>Punkty</th></tr></thead><tbody>'
     for r in table:
         diff = f"+{r['diff']}" if int(r["diff"]) > 0 else r["diff"]
         avg = r["avg"].replace(".", ",")

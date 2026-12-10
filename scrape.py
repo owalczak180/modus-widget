@@ -1,21 +1,36 @@
 import re, html, json, time, pathlib, datetime, requests
 
-# adres strony + skład grupy (zabezpieczenie przed zapisaniem innej grupy)
-PAGES = {
-    "main": ("https://modussuperseries.com/results.php",
-             {"Mitchell Lawrie", "Aidan O'Hara", "Arthur Allston",
-              "Lewis Cook", "Zachary Meeks", "Jenson Walker"}),
-}
-
-# data meczu -> nazwa pliku z meczami tego dnia
-DAYS = {"2026-12-07": "dzien1", "2026-12-08": "dzien2", "2026-12-09": "dzien3"}
-
 BASE = "https://modussuperseries.com/"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; ModusWidget/1.0)"}
+WEEK = "series_id=32&week_id=209"
 
+# klucz -> adres grupy, nazwa grupy na stronie i data meczu -> nazwa pliku dnia
+PAGES = {
+    "main": {
+        "url": BASE + f"results.php?{WEEK}&group=Group+A",
+        "group": "Group A",
+        "days": {"2026-12-07": "dzien1", "2026-12-08": "dzien2", "2026-12-09": "dzien3"},
+    },
+    "grupaB": {
+        "url": BASE + f"results.php?{WEEK}&group=Group+B",
+        "group": "Group B",
+        "days": {"2026-12-10": "grupaB_dzien1", "2026-12-11": "grupaB_dzien2"},
+    },
+    "grupaC": {
+        "url": BASE + f"results.php?{WEEK}&group=Group+C",
+        "group": "Group C",
+        "days": {"2026-12-10": "grupaC_dzien1", "2026-12-11": "grupaC_dzien2"},
+    },
+}
+
+# kody krajów: gb-eng, gb-sct, gb-wls, ie, us, pl, nl, de itd. Puste = bez flagi
 COUNTRIES = {
     "Mitchell Lawrie": "gb-sct", "Aidan O'Hara": "ie", "Arthur Allston": "gb-eng",
     "Lewis Cook": "gb-eng", "Zachary Meeks": "us", "Jenson Walker": "gb-eng",
+    # grupa B
+    "Ryan Branley": "gb-eng", "Sam Jackson": "gb-eng", "Ben Townley": "gb-eng",
+    # grupa C
+    "Thomas Banks": "gb-eng", "Harrison Leigh": "gb-eng", "Connor Hopkins": "gb-wls",
 }
 FIX = {"Aidan O Hara": "Aidan O'Hara"}
 SPECIAL = {
@@ -56,6 +71,14 @@ def to_text(raw):
     h = re.sub(r"<(head|script|style)\b.*?</\1>", " ", raw, flags=re.S | re.I)
     h = re.sub(r"<[^>]+>", " ", h)
     return re.sub(r"\s+", " ", html.unescape(h)).strip()
+
+
+def page_group(raw):
+    m = re.search(r'class="active"\s*type="button"\s*onclick="changeGroup\(\'([^\']+)\'\)"', raw)
+    if m:
+        return m[1]
+    m = re.search(r'class="table-year">\s*([^<]+?)\s*</p>', raw)
+    return m[1] if m else None
 
 
 def parse_table(text):
@@ -133,20 +156,27 @@ out.mkdir(exist_ok=True)
 cache_file = out / "avg_cache.json"
 cache = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
 
-for key, (url, must_have) in PAGES.items():
-    raw = get_raw(url)
+for key, cfg in PAGES.items():
+    try:
+        raw = get_raw(cfg["url"])
+    except Exception as ex:
+        print(f"{key}: nie udało się pobrać strony ({ex})")
+        continue
+
+    grp = page_group(raw)
+    if grp != cfg["group"]:
+        print(f"{key}: strona pokazuje '{grp}' zamiast '{cfg['group']}', zostawiam stare dane")
+        continue
+
     table = parse_table(to_text(raw))
-    if not table:
-        print(f"{key}: nic nie sparsowano, zostawiam stare dane")
-        continue
-    names = {r["name"] for r in table}
-    if must_have and names != must_have:
-        print(f"{key}: strona pokazuje inną grupę, zostawiam stare dane")
+    if table:
+        (out / f"{key}_tabela.html").write_text(render_table(table), encoding="utf-8")
+
+    cards = parse_cards(raw)
+    if not cards:
+        print(f"{key}: brak rozegranych meczów")
         continue
 
-    (out / f"{key}_tabela.html").write_text(render_table(table), encoding="utf-8")
-
-    cards = [c for c in parse_cards(raw) if fix(c["r1"]) in names and fix(c["r2"]) in names]
     all_ok = True
     for c in cards:
         score = f"{c['s1']}:{c['s2']}"
@@ -155,29 +185,27 @@ for key, (url, must_have) in PAGES.items():
             try:
                 a1, a2, date = get_stats(c["id"], c["r1"], c["r2"])
                 e = {"score": score, "a1": a1, "a2": a2, "date": date}
-                cache[c["id"]] = e
+                if float(a1) > 0 and float(a2) > 0:
+                    cache[c["id"]] = e
                 time.sleep(0.3)
             except Exception as ex:
-                print(f"mecz {c['id']}: nie udało się pobrać statystyk ({ex})")
+                print(f"{key}: mecz {c['id']}: nie udało się pobrać statystyk ({ex})")
                 all_ok = False
-                continue
+                break
         c.update(a1=e["a1"], a2=e["a2"], date=e["date"])
 
-    cache_file.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
-
-    if not cards:
-        print(f"{key}: brak meczów do zapisania")
-        continue
     if not all_ok:
-        print(f"{key}: część meczów bez statystyk, nie nadpisuję plików dni")
+        print(f"{key}: nie nadpisuję plików dni")
         continue
 
     by_day = {}
     for c in cards:
-        day = DAYS.get(c["date"])
+        day = cfg["days"].get(c["date"])
         if day:
             by_day.setdefault(day, []).append(c)
         else:
-            print(f"mecz {c['id']}: data {c['date']} nie ma przypisanego dnia w DAYS")
+            print(f"{key}: mecz {c['id']} z datą {c['date']} nie ma przypisanego dnia w PAGES")
     for day, items in by_day.items():
         (out / f"{day}_mecze.html").write_text(render_matches(items), encoding="utf-8")
+
+cache_file.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")

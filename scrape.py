@@ -4,7 +4,7 @@ BASE = "https://modussuperseries.com/"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; ModusWidget/1.0)"}
 WEEK = "series_id=32&week_id=209"
 
-# klucz -> adres grupy, nazwa grupy na stronie i data meczu -> nazwa pliku dnia
+# klucz -> adres, nazwa zakładki na stronie, a dla grup data meczu -> nazwa pliku dnia
 PAGES = {
     "main": {
         "url": BASE + f"results.php?{WEEK}&group=Group+A",
@@ -21,15 +21,18 @@ PAGES = {
         "group": "Group C",
         "days": {"2026-12-10": "grupaC_dzien1", "2026-12-11": "grupaC_dzien2"},
     },
+    "final": {
+        "url": BASE + f"results.php?{WEEK}&group=Final",
+        "group": "Final",
+        "final": True,
+    },
 }
 
 # kody krajów: gb-eng, gb-sct, gb-wls, ie, us, pl, nl, de itd. Puste = bez flagi
 COUNTRIES = {
     "Mitchell Lawrie": "gb-sct", "Aidan O'Hara": "ie", "Arthur Allston": "gb-eng",
     "Lewis Cook": "gb-eng", "Zachary Meeks": "us", "Jenson Walker": "gb-eng",
-    # grupa B
     "Ryan Branley": "gb-eng", "Sam Jackson": "gb-eng", "Ben Townley": "gb-eng",
-    # grupa C
     "Thomas Banks": "gb-eng", "Harrison Leigh": "gb-eng", "Connor Hopkins": "gb-wls",
 }
 FIX = {"Aidan O Hara": "Aidan O'Hara"}
@@ -38,7 +41,7 @@ SPECIAL = {
     "gb-sct": "https://emoji.discourse-cdn.com/twitter/scotland.png?v=12",
     "gb-wls": "https://emoji.discourse-cdn.com/twitter/wales.png?v=12",
 }
-JUNK = r"\s+(Rising Stars|Champion|TBA|Group|Series|Double Trouble|Seniors Showdown|Women's Week|International Pairs).*$"
+JUNK = r"\s+(Rising Stars|Champion|TBA|Group|Series|Double Trouble|Seniors Showdown|Women's Week|International Pairs|Final).*$"
 
 
 def fix(n):
@@ -81,28 +84,55 @@ def page_group(raw):
     return m[1] if m else None
 
 
+def parse_rows(seg):
+    rows = []
+    for m in re.finditer(r"(\d+) ([^\d]+?) (\d+) (\d+) (\d+) (-?\d+) ([\d.]+) (\d+)", seg):
+        rows.append(dict(pos=m[1], name=clean(m[2]), played=m[3], diff=m[6], avg=m[7], pts=m[8]))
+    return rows
+
+
 def parse_table(text):
-    table = []
     i = text.find("Table ")
-    if i != -1:
-        for m in re.finditer(r"(\d+) ([^\d]+?) (\d+) (\d+) (\d+) (-?\d+) ([\d.]+) (\d+)", text[i + 6:]):
-            table.append(dict(pos=m[1], name=clean(m[2]), played=m[3], diff=m[6], avg=m[7], pts=m[8]))
-    return table
+    return parse_rows(text[i + 6:]) if i != -1 else []
+
+
+def parse_final_tables(text):
+    i1, i2 = text.find("Group 1 Table"), text.find("Group 2 Table")
+    seg1 = ""
+    if i1 != -1:
+        seg1 = text[i1 + 13:i2] if i2 > i1 else text[i1 + 13:]
+    seg2 = text[i2 + 13:] if i2 != -1 else ""
+    return parse_rows(seg1), parse_rows(seg2)
 
 
 def parse_cards(raw):
     cards = []
-    for block in re.findall(r"<article\b.*?</article>", raw, flags=re.S | re.I):
+    blocks = re.findall(r"<article\b.*?</article>", raw, flags=re.S | re.I)
+    for idx, block in enumerate(blocks):
         mid = re.search(r"match_id=(\d+)", block)
-        lab = re.search(r"Match\s+(\d+)", block)
+        lab = re.search(r'class="match-label">\s*(.*?)\s*</div>', block, flags=re.S)
         sc = re.findall(r'class="score">\s*(\d+)\s*</span>\s*<span>\s*([^<]+?)\s*</span>', block)
-        if mid and lab and len(sc) == 2:
+        if mid and len(sc) == 2:
+            label = re.sub(r"\s+", " ", html.unescape(lab[1])).strip() if lab else ""
             cards.append(dict(
-                id=mid[1], num=int(lab[1]),
+                id=mid[1], idx=idx, label=label,
                 s1=int(sc[0][0]), r1=html.unescape(sc[0][1]).strip(),
                 s2=int(sc[1][0]), r2=html.unescape(sc[1][1]).strip(),
             ))
     return cards
+
+
+def stage_of(label):
+    l = label.lower()
+    if l.startswith("g1"):
+        return "g1"
+    if l.startswith("g2"):
+        return "g2"
+    if "semi" in l:
+        return "sf"
+    if "final" in l:
+        return "f"
+    return None
 
 
 def get_stats(mid, r1, r2):
@@ -139,7 +169,7 @@ def fmt_avg(a):
 
 def render_matches(cards):
     o = ""
-    for c in sorted(cards, key=lambda x: x["num"]):
+    for c in sorted(cards, key=lambda x: x["idx"]):
         n1, n2 = fix(c["r1"]), fix(c["r2"])
         e1, e2 = html.escape(n1), html.escape(n2)
         if c["s1"] > c["s2"]:
@@ -168,9 +198,17 @@ for key, cfg in PAGES.items():
         print(f"{key}: strona pokazuje '{grp}' zamiast '{cfg['group']}', zostawiam stare dane")
         continue
 
-    table = parse_table(to_text(raw))
-    if table:
-        (out / f"{key}_tabela.html").write_text(render_table(table), encoding="utf-8")
+    text = to_text(raw)
+    if cfg.get("final"):
+        t1, t2 = parse_final_tables(text)
+        if t1:
+            (out / "final_g1_tabela.html").write_text(render_table(t1), encoding="utf-8")
+        if t2:
+            (out / "final_g2_tabela.html").write_text(render_table(t2), encoding="utf-8")
+    else:
+        table = parse_table(text)
+        if table:
+            (out / f"{key}_tabela.html").write_text(render_table(table), encoding="utf-8")
 
     cards = parse_cards(raw)
     if not cards:
@@ -195,17 +233,28 @@ for key, cfg in PAGES.items():
         c.update(a1=e["a1"], a2=e["a2"], date=e["date"])
 
     if not all_ok:
-        print(f"{key}: nie nadpisuję plików dni")
+        print(f"{key}: nie nadpisuję plików meczów")
         continue
 
-    by_day = {}
-    for c in cards:
-        day = cfg["days"].get(c["date"])
-        if day:
-            by_day.setdefault(day, []).append(c)
-        else:
-            print(f"{key}: mecz {c['id']} z datą {c['date']} nie ma przypisanego dnia w PAGES")
-    for day, items in by_day.items():
-        (out / f"{day}_mecze.html").write_text(render_matches(items), encoding="utf-8")
+    if cfg.get("final"):
+        stages = {}
+        for c in cards:
+            st = stage_of(c["label"])
+            if st:
+                stages.setdefault(st, []).append(c)
+            else:
+                print(f"{key}: mecz {c['id']} ma nierozpoznaną etykietę '{c['label']}'")
+        for st, items in stages.items():
+            (out / f"final_{st}_mecze.html").write_text(render_matches(items), encoding="utf-8")
+    else:
+        by_day = {}
+        for c in cards:
+            day = cfg["days"].get(c["date"])
+            if day:
+                by_day.setdefault(day, []).append(c)
+            else:
+                print(f"{key}: mecz {c['id']} z datą {c['date']} nie ma przypisanego dnia w PAGES")
+        for day, items in by_day.items():
+            (out / f"{day}_mecze.html").write_text(render_matches(items), encoding="utf-8")
 
 cache_file.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
